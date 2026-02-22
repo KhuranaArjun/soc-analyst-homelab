@@ -1,0 +1,47 @@
+# Environment and credentials — NEVER commit these
+.env
+*.env
+*.key
+*.pem
+*.p12
+*.pfx
+wazuh_password*
+api_credentials*
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+venv/
+.venv/
+env/
+*.egg-info/
+
+# Output files from scripts
+alerts_parsed_*.csv
+enriched_alerts_*.json
+incident_timeline*.csv
+/tmp/
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local test data — may contain real IP addresses or sensitive log entries
+test_alerts*.json
+sample_logs*.txt
+local_*.log
+
+# Keep the screenshots/ directory but not actual screenshots (user adds their own)
+screenshots/*.png
+screenshots/*.jpg
+!screenshots/README.md

@@ -1,0 +1,82 @@
+title: Linux Privilege Escalation via SUID Binary Execution
+id: b2c3d4e5-f6a7-8901-bcde-f12345678901
+status: stable
+description: |
+  Detects privilege escalation via SUID binary abuse on Linux systems.
+  The rule fires when a process executes with an effective UID of 0 (root)
+  while the real UID is a non-privileged user — the signature of SUID
+  exploitation. This is detected via auditd syscall-level logging.
+  
+  Classic SUID exploitation paths (GTFOBins):
+    - find -exec /bin/sh
+    - vim -c ':!/bin/bash'
+    - python3 -c 'import os; os.system("/bin/bash")'
+  
+  Mapped from Wazuh custom rule 100201 (SOC Home Lab).
+  
+author: Arjun Khurana
+date: 2025/11/21
+modified: 2025/11/28
+references:
+  - https://attack.mitre.org/techniques/T1548/001/
+  - https://gtfobins.github.io/
+  - https://github.com/KhuranaArjun/soc-analyst-homelab
+
+tags:
+  - attack.privilege_escalation
+  - attack.t1548
+  - attack.t1548.001
+  - attack.defense_evasion
+
+logsource:
+  category: process_creation
+  product: linux
+  service: auditd
+
+detection:
+  selection:
+    type: SYSCALL
+    syscall: execve
+    success: 'yes'
+  
+  uid_mismatch:
+    # Real UID is non-zero (non-root user)
+    uid|not: '0'
+    # But effective UID is 0 (running as root due to SUID)
+    euid: '0'
+  
+  condition: selection and uid_mismatch
+
+falsepositives:
+  - Legitimate administrative scripts that intentionally use SUID binaries (e.g. passwd, sudo)
+  - Software installation processes that temporarily use elevated privileges
+  - Tuning: Consider whitelisting known-safe SUID binaries (/usr/bin/passwd, /usr/bin/sudo)
+    by adding a NOT filter on comm (process name)
+
+level: high
+
+fields:
+  - user.id           # auid — the original user who started the session
+  - process.uid       # uid — real UID at execution time
+  - process.euid      # euid — effective UID (0 = root if SUID)
+  - process.executable
+  - process.parent.executable
+  - host.name
+  - '@timestamp'
+
+# auditd rule that enables this detection (add to /etc/audit/rules.d/):
+# 
+#   # Detect SUID/SGID execution (euid != uid, running as root)
+#   -a always,exit -F arch=b64 -S execve -C uid!=euid -F euid=0 -k suid_execution
+#   -a always,exit -F arch=b32 -S execve -C uid!=euid -F euid=0 -k suid_execution
+#
+# Conversion notes:
+#
+# Splunk (with auditd data):
+#   index=linux sourcetype=linux_audit type=SYSCALL syscall=execve success=yes
+#   | where uid!="0" AND euid="0"
+#   | table _time, host, uid, euid, exe, ppid
+#
+# Elastic KQL:
+#   auditd.data.syscall:execve AND auditd.result:success
+#   AND NOT auditd.data.uid:0 AND auditd.data.euid:0

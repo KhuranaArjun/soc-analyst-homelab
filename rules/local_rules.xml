@@ -1,0 +1,287 @@
+<!--
+  local_rules.xml
+  Custom Wazuh detection rules for SOC Home Lab
+  Author: Arjun Khurana
+  
+  Rule ID Range: 100100 - 100499
+  
+  Conventions:
+    - All custom rules start at 100100 to avoid conflicts with Wazuh built-ins (1–99999)
+    - Every rule includes a <mitre> block mapping to ATT&CK technique IDs
+    - Comments explain detection logic and tuning rationale
+    - Level guide:
+        0  = No alert (used for grouping)
+        3  = Informational
+        7  = Low severity
+        10 = Medium — investigate
+        12 = High — escalate
+        14 = Critical — immediate response
+-->
+
+
+<!-- ============================================================
+     CREDENTIAL ACCESS — Brute Force (T1110)
+     ============================================================ -->
+<group name="syslog,sshd,authentication,brute_force,">
+
+  <!--
+    Rule 100101: SSH Brute Force — High-Rate Threshold
+    
+    Fires when the same source IP causes >= 10 failed SSH login attempts
+    (rule 5710 = "Attempt to login using a non-existent user") within 60 seconds.
+    
+    Wazuh default rule 5712 fires at 8 attempts/120s. This rule is more aggressive:
+    lower window, lower threshold — catches faster automated tools.
+    
+    Tuning note: Raised from 6 attempts after observing too many false positives
+    from legitimate users with misconfigured keys.
+    
+    MITRE: T1110.001 — Password Guessing
+  -->
+  <rule id="100101" level="12" frequency="10" timeframe="60">
+    <if_matched_sid>5710</if_matched_sid>
+    <same_source_ip />
+    <description>SSH Brute Force — 10+ failed attempts from $(srcip) in 60 seconds</description>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+    <group>authentication_failures,brute_force,pci_dss_10.2.4,pci_dss_10.2.5,gdpr_IV_35.7.d,</group>
+  </rule>
+
+  <!--
+    Rule 100102: SSH Brute Force — Non-RFC1918 Source (External Attacker)
+    
+    Escalates 100101 if the source IP is NOT a private RFC1918 address.
+    External brute force is significantly higher risk than internal.
+    
+    MITRE: T1110.001 — Password Guessing
+  -->
+  <rule id="100102" level="14" frequency="10" timeframe="60">
+    <if_matched_sid>5710</if_matched_sid>
+    <same_source_ip />
+    <not_srcip>192.168.0.0/16</not_srcip>
+    <not_srcip>10.0.0.0/8</not_srcip>
+    <not_srcip>172.16.0.0/12</not_srcip>
+    <description>CRITICAL: External SSH Brute Force from $(srcip) — not a private IP</description>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+    <group>authentication_failures,brute_force,external_attack,</group>
+  </rule>
+
+  <!--
+    Rule 100103: SSH Login Success After Multiple Failures — Likely Successful Brute Force
+    
+    Fires when a successful SSH login (rule 5715) follows multiple failures
+    from the same source IP. This correlation is critical — failure alone is
+    noise, but success-after-failure is a high-confidence indicator of
+    credential compromise.
+    
+    MITRE: T1110 — Brute Force (successful variant)
+  -->
+  <rule id="100103" level="14">
+    <if_matched_sid>100101</if_matched_sid>
+    <if_sid>5715</if_sid>
+    <same_source_ip />
+    <description>ALERT: SSH login SUCCESS after brute force from $(srcip) — possible credential compromise</description>
+    <mitre>
+      <id>T1110</id>
+      <id>T1078</id>
+    </mitre>
+    <group>authentication_success,brute_force,credential_compromise,</group>
+  </rule>
+
+</group>
+
+
+<!-- ============================================================
+     PRIVILEGE ESCALATION (T1548)
+     ============================================================ -->
+<group name="syslog,linux,privilege_escalation,">
+
+  <!--
+    Rule 100201: SUID/SGID Binary Executed by Non-Root User
+    
+    Detects execution of programs with the SUID bit set by non-root users.
+    SUID programs run with the file owner's privileges — if misconfigured,
+    this is a classic Linux privilege escalation path.
+    
+    Detection source: auditd syscall logs (execve on files with s-permission)
+    
+    MITRE: T1548.001 — Setuid and Setgid
+  -->
+  <rule id="100201" level="12">
+    <if_sid>80791</if_sid>
+    <match>SUID</match>
+    <match>execve</match>
+    <description>Possible SUID privilege escalation: $(audit.exe) executed by $(audit.uid)</description>
+    <mitre>
+      <id>T1548.001</id>
+    </mitre>
+    <group>privilege_escalation,suid_execution,pci_dss_10.2.5,</group>
+  </rule>
+
+  <!--
+    Rule 100202: Suspicious sudo Usage by Non-Admin User
+    
+    Fires when sudo is invoked by a user NOT in the expected admin group.
+    sudo grants temporary root — unauthorized usage may indicate
+    exploitation of a misconfigured sudoers file.
+    
+    MITRE: T1548.003 — Sudo and Sudo Caching
+  -->
+  <rule id="100202" level="10">
+    <if_sid>5402</if_sid>
+    <match>sudo</match>
+    <description>Unexpected sudo usage by $(srcuser) — review sudoers configuration</description>
+    <mitre>
+      <id>T1548.003</id>
+    </mitre>
+    <group>privilege_escalation,sudo_abuse,</group>
+  </rule>
+
+  <!--
+    Rule 100203: /etc/passwd or /etc/shadow Modified (FIM)
+    
+    File Integrity Monitoring alert for modification of critical credential files.
+    Any write to /etc/passwd or /etc/shadow outside of a managed change window
+    is highly suspicious — possible account creation for persistence.
+    
+    Requires: Wazuh FIM configured to monitor /etc/ in real-time
+    
+    MITRE: T1003.008 — /etc/passwd and /etc/shadow
+  -->
+  <rule id="100203" level="15">
+    <if_sid>550</if_sid>
+    <field name="file">/etc/passwd|/etc/shadow|/etc/sudoers</field>
+    <description>CRITICAL: Integrity violation — $(file) was modified. Possible credential manipulation.</description>
+    <mitre>
+      <id>T1003.008</id>
+      <id>T1098</id>
+    </mitre>
+    <group>file_integrity,credential_access,pci_dss_11.5,gdpr_IV_35.7.d,</group>
+  </rule>
+
+</group>
+
+
+<!-- ============================================================
+     DISCOVERY — Network Scanning (T1046)
+     ============================================================ -->
+<group name="syslog,linux,network,discovery,">
+
+  <!--
+    Rule 100301: Nmap Scan Detected via auditd (Internal Source)
+    
+    Fires when auditd logs a connect() syscall pattern consistent with
+    Nmap SYN scan from a host that is already inside the network.
+    Internal scanning is a classic lateral movement precursor.
+    
+    MITRE: T1046 — Network Service Discovery
+  -->
+  <rule id="100301" level="8">
+    <if_sid>80700</if_sid>
+    <match>nmap|NMAP|masscan</match>
+    <description>Network scan tool detected on $(hostname) — possible internal recon</description>
+    <mitre>
+      <id>T1046</id>
+      <id>T1595.001</id>
+    </mitre>
+    <group>network_scan,discovery,recon,</group>
+  </rule>
+
+  <!--
+    Rule 100302: Port Scan Pattern — High Rate of Connection Attempts
+    
+    Fires when a single source IP generates > 50 connection attempts to
+    different destination ports within 10 seconds. This pattern is
+    typical of automated port scanners (Nmap, masscan, zmap).
+    
+    MITRE: T1046 — Network Service Discovery
+  -->
+  <rule id="100302" level="11" frequency="50" timeframe="10">
+    <if_matched_group>connection_attempt</if_matched_group>
+    <same_source_ip />
+    <different_dstport />
+    <description>Port scan detected from $(srcip) — $(frequency) ports probed in 10 seconds</description>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+    <group>network_scan,port_scan,lateral_movement_precursor,</group>
+  </rule>
+
+</group>
+
+
+<!-- ============================================================
+     PERSISTENCE — Scheduled Tasks / Cron (T1053)
+     ============================================================ -->
+<group name="syslog,linux,persistence,">
+
+  <!--
+    Rule 100401: New crontab Entry Added by Non-Root User
+    
+    Fires when a non-root user modifies their crontab. Attackers frequently
+    use cron jobs for persistence — scheduled tasks that re-establish
+    a reverse shell or maintain a backdoor.
+    
+    MITRE: T1053.003 — Cron
+  -->
+  <rule id="100401" level="10">
+    <if_sid>40101</if_sid>
+    <match>crontab</match>
+    <description>New crontab entry added by $(srcuser) — review for persistence mechanism</description>
+    <mitre>
+      <id>T1053.003</id>
+    </mitre>
+    <group>persistence,scheduled_task,</group>
+  </rule>
+
+  <!--
+    Rule 100402: New Systemd Service Created
+    
+    Fires when a new .service file appears in /etc/systemd/system/ or
+    /lib/systemd/system/. Creating a new service is a common persistence
+    technique — harder to detect than cron and survives reboots.
+    
+    MITRE: T1543.002 — Systemd Service
+  -->
+  <rule id="100402" level="10">
+    <if_sid>550</if_sid>
+    <field name="file">/etc/systemd/system/|/lib/systemd/system/</field>
+    <field name="changed_attributes">md5,sha1</field>
+    <description>New or modified systemd service file: $(file) — possible persistence</description>
+    <mitre>
+      <id>T1543.002</id>
+    </mitre>
+    <group>persistence,systemd,file_integrity,</group>
+  </rule>
+
+</group>
+
+
+<!-- ============================================================
+     DEFENSE EVASION — Log Clearing (T1070)
+     ============================================================ -->
+<group name="syslog,linux,defense_evasion,">
+
+  <!--
+    Rule 100501: System Logs Cleared
+    
+    Fires when auditd or syslog records a deletion or truncation of
+    log files. Attackers clear logs to cover their tracks after
+    establishing persistence or exfiltrating data.
+    
+    MITRE: T1070.002 — Clear Linux or Mac System Logs
+  -->
+  <rule id="100501" level="14">
+    <if_sid>591</if_sid>
+    <match>/var/log/</match>
+    <description>CRITICAL: Log file $(file) was deleted or cleared — possible evidence tampering</description>
+    <mitre>
+      <id>T1070.002</id>
+    </mitre>
+    <group>defense_evasion,log_clearing,pci_dss_10.5,</group>
+  </rule>
+
+</group>

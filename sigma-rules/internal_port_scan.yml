@@ -1,0 +1,95 @@
+title: Internal Network Port Scan — Lateral Movement Precursor
+id: c3d4e5f6-a7b8-9012-cdef-123456789012
+status: experimental
+description: |
+  Detects high-rate port scanning from an internal (RFC1918) host, which
+  is a strong indicator of lateral movement reconnaissance. An attacker
+  who has compromised one internal host will typically scan the internal
+  network to identify additional attack targets.
+  
+  This differs from external scan detection: internal scanning implies
+  the attacker already has a foothold and is moving laterally.
+  
+  Detection method: auditd connect() syscall frequency analysis,
+  or Suricata/Snort network-level IDS signatures.
+  
+  Mapped from Wazuh custom rule 100302 (SOC Home Lab).
+  
+author: Arjun Khurana
+date: 2025/11/28
+references:
+  - https://attack.mitre.org/techniques/T1046/
+  - https://attack.mitre.org/techniques/T1595/001/
+  - https://github.com/KhuranaArjun/soc-analyst-homelab
+
+tags:
+  - attack.discovery
+  - attack.t1046
+  - attack.t1595
+  - attack.t1595.001
+  - attack.lateral_movement
+
+logsource:
+  category: network_connection
+  product: linux
+
+detection:
+  # Detect rapid connection attempts to many different ports from single source
+  selection_connection:
+    event.category: network
+    event.type: connection
+    # Source must be internal (lateral movement scenario)
+    source.ip|cidr:
+      - '10.0.0.0/8'
+      - '172.16.0.0/12'
+      - '192.168.0.0/16'
+  
+  timeframe: 10s
+  
+  # > 50 unique destination ports from same source in 10 seconds
+  condition: selection_connection | count(destination.port) by source.ip > 50
+
+falsepositives:
+  - Legitimate vulnerability scanners (Nessus, Qualys) run by IT/security teams
+  - Network monitoring tools (PRTG, Nagios) performing service discovery
+  - Recommendation: Whitelist known scanner IPs in a reference list and filter them out
+
+level: high
+
+fields:
+  - source.ip
+  - source.port
+  - destination.ip
+  - destination.port
+  - '@timestamp'
+
+# Network-level alternative detection (Suricata/Snort rule):
+#
+# alert tcp any any -> $HOME_NET any (
+#   msg:"ET SCAN Nmap Scripting Engine User-Agent Detected";
+#   flow:to_server,established;
+#   content:"Nmap Scripting Engine";
+#   http_user_agent;
+#   classtype:web-application-attack;
+#   sid:2018489;
+#   rev:5;
+# )
+#
+# Conversion notes:
+#
+# Splunk SPL:
+#   index=network_traffic
+#   | stats dc(dest_port) as unique_ports by src_ip, src_host, span(1, 10s)
+#   | where unique_ports > 50
+#   | eval is_internal=if(cidrmatch("10.0.0.0/8",src_ip)
+#       OR cidrmatch("172.16.0.0/12",src_ip)
+#       OR cidrmatch("192.168.0.0/16",src_ip), "yes", "no")
+#   | where is_internal="yes"
+#
+# Elastic ESQL:
+#   FROM logs-network*
+#   | WHERE event.type == "connection"
+#     AND CIDR_MATCH(source.ip, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+#   | STATS unique_ports = COUNT_DISTINCT(destination.port)
+#       BY source.ip, BUCKET(@timestamp, 10 seconds)
+#   | WHERE unique_ports > 50

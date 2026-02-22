@@ -1,0 +1,75 @@
+title: SSH Brute Force — High-Frequency Authentication Failures
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+status: stable
+description: |
+  Detects SSH brute force attacks based on a high frequency of authentication
+  failures from the same source IP within a short time window. This rule is
+  tuned to catch faster automated tools that evade default SIEM thresholds.
+  
+  Mapped from Wazuh custom rule 100101 (SOC Home Lab).
+  
+author: Arjun Khurana
+date: 2025/11/14
+modified: 2025/11/28
+references:
+  - https://attack.mitre.org/techniques/T1110/001/
+  - https://documentation.wazuh.com/current/proof-of-concept-guide/detect-brute-force-attack.html
+  - https://github.com/KhuranaArjun/soc-analyst-homelab
+
+tags:
+  - attack.credential_access
+  - attack.t1110
+  - attack.t1110.001
+
+logsource:
+  category: authentication
+  product: linux
+  service: sshd
+
+detection:
+  selection:
+    process.name: sshd
+    event.outcome: failure
+    log.level: info
+    message|contains:
+      - 'Failed password'
+      - 'Invalid user'
+      - 'authentication failure'
+  
+  timeframe: 60s
+  
+  condition: selection | count(source.ip) by source.ip > 10
+
+falsepositives:
+  - Legitimate users with misconfigured SSH keys repeatedly failing authentication
+  - Automated configuration management tools (Ansible, Puppet) with wrong credentials
+  - Consider whitelisting known jump-host or bastion IPs
+
+level: high
+
+fields:
+  - source.ip
+  - user.name
+  - destination.ip
+  - destination.port
+  - '@timestamp'
+
+# Conversion notes for common SIEM platforms:
+# 
+# Splunk SPL:
+#   index=linux sourcetype=syslog process=sshd ("Failed password" OR "Invalid user")
+#   | bin _time span=60s
+#   | stats count by src_ip, _time
+#   | where count > 10
+#
+# Elastic KQL (Kibana):
+#   process.name:sshd AND event.outcome:failure AND
+#   message:("Failed password" OR "Invalid user")
+#   [aggregate over 60s window by source.ip where count > 10]
+#
+# Microsoft Sentinel KQL:
+#   Syslog
+#   | where ProcessName == "sshd"
+#   | where SyslogMessage has_any ("Failed password", "Invalid user")
+#   | summarize FailCount=count() by Computer, HostIP, bin(TimeGenerated, 1m)
+#   | where FailCount > 10
